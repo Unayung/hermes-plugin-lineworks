@@ -23,8 +23,9 @@ This is a Hermes-native Python plugin, not the OpenClaw TypeScript package.
 - optional sender profile enrichment via Directory API (`user.profile.read`)
 - Hermes tools for official LINE WORKS REST APIs:
   - `lineworks_calendar` — list/create calendar events (`calendar`, `calendar.read`)
-  - `lineworks_task` — list/create/update/complete/reopen tasks (`task`, `task.read`)
-  - `lineworks_drive` — list folders, download, create upload URL, upload files (`file`, `file.read`)
+  - `lineworks_task` — **DISABLED**: the Task API rejects service-account tokens
+    (verified live: 403 "Not allowed api"); needs per-user OAuth, not implemented
+  - `lineworks_drive` — **DISABLED**: same per-user OAuth requirement as Task
   - `lineworks_channel` — list a bot channel's members (paginated, bot's own id excluded) or fetch its info/title/type (`bot`, `bot.read`)
   - `lineworks_directory` — list every user or group in the LINE WORKS domain (paginated org directory; `user.read`/`user` or `group.read`/`group`)
   - `lineworks_persistent_menu` — get/register/delete the bot's persistent menu, up to 4 actions (`bot`, `bot.read`)

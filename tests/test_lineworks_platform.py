@@ -139,6 +139,21 @@ def test_calendar_31_day_guard():
         _validate_31_days("2026-05-01T00:00:00+09:00", "2026-06-02T00:00:00+09:00")
 
 
+def test_task_and_drive_tools_are_disabled_pending_oauth():
+    # Verified on a live tenant: Task/Drive reject service-account tokens with
+    # 403 "Not allowed api". The handlers must fail fast with an explicit
+    # error — and must NOT attempt any network call (no urlopen mocking here;
+    # a real network attempt would blow up the test).
+    import json
+
+    from lineworks_platform.tools import handle_lineworks_drive, handle_lineworks_task
+
+    for handler in (handle_lineworks_task, handle_lineworks_drive):
+        result = json.loads(handler({"action": "list", "user_id": "u-1"}))
+        assert "error" in result
+        assert "per-user OAuth" in result["error"]
+
+
 def test_lineworks_tool_schemas_expose_calendar_task_drive():
     from lineworks_platform.tools import LINEWORKS_TOOLS
 

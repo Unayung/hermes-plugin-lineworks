@@ -255,7 +255,22 @@ def handle_lineworks_calendar(args: dict, **_: Any) -> str:
         return tool_error(str(exc))
 
 
+# Verified 2026-07-13 on a live tenant (see openclaw-plugin-lineworks
+# TENANT-VERIFICATION.md): the Task and Drive APIs return
+# 403 FORBIDDEN "Not allowed api" for service-account JWT tokens, even though
+# the auth server happily grants task/file scopes at mint time. They require a
+# per-user OAuth 2.0 token, which this plugin does not implement.
+_PER_USER_OAUTH_REQUIRED = (
+    "LINE WORKS {api} API requires a per-user OAuth token; service-account "
+    "tokens are rejected with 403 'Not allowed api' (verified on a live "
+    "tenant). This plugin has no per-user OAuth support yet, so this tool is "
+    "disabled. Do not retry."
+)
+
+
 def handle_lineworks_task(args: dict, **_: Any) -> str:
+    # Handler body kept intact for a future per-user OAuth subsystem.
+    return tool_error(_PER_USER_OAUTH_REQUIRED.format(api="Task"))
     action = str(args.get("action") or "list").strip().lower()
     account = _account(args.get("account_id"))
     user_id = str(args.get("user_id") or "me")
@@ -288,6 +303,8 @@ def handle_lineworks_task(args: dict, **_: Any) -> str:
 
 
 def handle_lineworks_drive(args: dict, **_: Any) -> str:
+    # Handler body kept intact for a future per-user OAuth subsystem.
+    return tool_error(_PER_USER_OAUTH_REQUIRED.format(api="Drive"))
     action = str(args.get("action") or "list").strip().lower()
     account = _account(args.get("account_id"))
     user_id = str(args.get("user_id") or "me")
@@ -513,7 +530,7 @@ LINEWORKS_CALENDAR_SCHEMA = {
 
 LINEWORKS_TASK_SCHEMA = {
     "name": "lineworks_task",
-    "description": "List/create/update/complete LINE WORKS tasks using the official Task REST API.",
+    "description": "DISABLED — the LINE WORKS Task API requires per-user OAuth (not implemented in this plugin); service-account tokens get 403. Calling this tool always returns an error.",
     "input_schema": {
         "type": "object",
         "properties": {
@@ -531,7 +548,7 @@ LINEWORKS_TASK_SCHEMA = {
 
 LINEWORKS_DRIVE_SCHEMA = {
     "name": "lineworks_drive",
-    "description": "List, download, create upload URL, or upload files in LINE WORKS Drive.",
+    "description": "DISABLED — the LINE WORKS Drive API requires per-user OAuth (not implemented in this plugin); service-account tokens get 403. Calling this tool always returns an error.",
     "input_schema": {
         "type": "object",
         "properties": {
