@@ -1,6 +1,6 @@
 # Hermes LINE WORKS Platform Plugin
 
-Hermes Agent gateway platform plugin for **LINE WORKS** (Works Mobile), aligned with the npm package [`@unayung/lineworks@0.5.5`](https://www.npmjs.com/package/@unayung/lineworks).
+Hermes Agent gateway platform plugin for **LINE WORKS** (Works Mobile), aligned with the npm package [`@unayung/lineworks@0.9.0`](https://www.npmjs.com/package/@unayung/lineworks) for its **service-account-only** surface. Per-user-OAuth surfaces (mail, board, and the `oauth`/consent-flow routes) are intentionally not ported — see "Known gaps" below.
 
 This is a Hermes-native Python plugin, not the OpenClaw TypeScript package.
 
@@ -11,9 +11,10 @@ This is a Hermes-native Python plugin, not the OpenClaw TypeScript package.
 - service-account JWT bearer auth via `https://auth.worksmobile.com/oauth2/v2.0/token`
 - access-token cache with refresh skew + single-flight lock per account
 - inbound text, image, file, sticker, location, postback normalization
+- inbound `joined`/`left` (member join/leave) and `begin`/`end` (1:1 talk start/end) webhook events are recognized and logged (structured log line with type/channelId/members) — no downstream consumer wired up yet
 - image/file download into local temp files so Hermes vision/document tools can see them
 - outbound text, image URL, local image upload, file upload
-- rich outbound directives compatible with npm 0.5.5:
+- rich outbound directives compatible with npm 0.9.0:
   - `[[flex: <altText> ||| <JSON>]]`
   - `[[location: <title> | <address> | <lat> | <lng>]]`
   - `[[quick_replies: Label, More > https://example.com, Payload > data:x=1]]`
@@ -24,6 +25,10 @@ This is a Hermes-native Python plugin, not the OpenClaw TypeScript package.
   - `lineworks_calendar` — list/create calendar events (`calendar`, `calendar.read`)
   - `lineworks_task` — list/create/update/complete/reopen tasks (`task`, `task.read`)
   - `lineworks_drive` — list folders, download, create upload URL, upload files (`file`, `file.read`)
+  - `lineworks_channel` — list a bot channel's members (paginated, bot's own id excluded) or fetch its info/title/type (`bot`, `bot.read`)
+  - `lineworks_directory` — list every user or group in the LINE WORKS domain (paginated org directory; `user.read`/`user` or `group.read`/`group`)
+  - `lineworks_persistent_menu` — get/register/delete the bot's persistent menu, up to 4 actions (`bot`, `bot.read`)
+  - all listing tools **fail closed**: an API/HTTP error surfaces as an explicit tool error, never a fabricated empty list
 
 ## Install
 
@@ -61,12 +66,14 @@ In <https://developers.worksmobile.com/console/>:
    - `calendar`, `calendar.read` — calendar tool
    - `task`, `task.read` — task tool
    - `file`, `file.read` — Drive tool
+   - `user.read` / `group.read` (or `directory`, `directory.read`) — optional, `lineworks_directory` tool; not requested by default (add `["user.read", "group.read"]` to that account's `extra_scopes` config to opt in)
 4. create a bot and copy Bot ID + Bot Secret
 5. enable callback events, at minimum:
    - `message.text`
    - `message.image`
    - `message.file` optional
    - `message.sticker`, `message.location`, `postback` optional
+   - `joined`, `left`, `begin`, `end` optional — recognized and logged, no downstream behavior yet
 6. set callback URL:
 
 ```text
@@ -171,9 +178,16 @@ lineworks_task(action="complete", task_id="...")
 lineworks_drive(action="list", user_id="...", file_id="root")
 lineworks_drive(action="download", user_id="...", file_id="...", output_path="/tmp/file")
 lineworks_drive(action="upload", user_id="...", parent_file_id="root", file_path="/tmp/file.pdf")
+lineworks_channel(action="members", channel_id="...")
+lineworks_channel(action="info", channel_id="...")
+lineworks_directory(action="list_users")
+lineworks_directory(action="list_groups")
+lineworks_persistent_menu(action="get")
+lineworks_persistent_menu(action="register", actions=[{"type": "message", "label": "Help", "text": "help"}])
+lineworks_persistent_menu(action="delete")
 ```
 
-Calendar list follows LINE WORKS' 31-day window limit. Drive download handles the 302/`Location` flow; upload creates an upload URL then posts multipart `FileData` to storage.
+Calendar list follows LINE WORKS' 31-day window limit. Drive download handles the 302/`Location` flow; upload creates an upload URL then posts multipart `FileData` to storage. `lineworks_channel`/`lineworks_directory` listings use `count=100` + `cursor` pagination internally and fail closed — any API error comes back as an explicit tool error, never a silently-empty list.
 
 ## Development / verification
 
@@ -184,17 +198,18 @@ python -m pip wheel . -w /tmp/hermes-plugin-lineworks-dist --no-deps
 
 Current verification:
 
-- `9 passed`
+- `21 passed`
 - wheel builds: `hermes_plugin_lineworks-0.5.5-py3-none-any.whl`
 - Hermes plugin scan detects `('lineworks', 'platform', 'lineworks', '/home/unayung/Projects/hermes-plugin-lineworks')` when scanning a plugins root/parent directory
 
-## Known gaps vs OpenClaw npm 0.5.5
+## Known gaps vs OpenClaw npm 0.9.0
 
-Hermes platform plugins do not expose the exact OpenClaw ChannelPlugin SDK surface, so these are not 1:1 ports yet:
+Hermes platform plugins do not expose the exact OpenClaw ChannelPlugin SDK surface, so these are not 1:1 ports yet. All of the gaps below are **per-user-OAuth** surfaces — features LINE WORKS only grants to a 3-legged user token, not a service account — and are intentionally out of scope for this plugin:
 
 - user OAuth consent routes / token store (only needed for endpoints that reject service-account access)
 - mail higher-level tools
+- board tools
 - `[[mail_send: ...]]` directive execution
 - Thinking ack delayed placeholder message
 
-The core messaging channel is aligned: auth, webhook verification, multi-account, inbound media, sender profile enrichment, rich outbound directives, and attachment upload/download.
+The core messaging channel plus every **service-account-only** surface from npm 0.9.0 is ported: auth, webhook verification, multi-account, inbound media, sender profile enrichment, rich outbound directives, attachment upload/download, channel member listing, org directory listing, and the persistent menu.

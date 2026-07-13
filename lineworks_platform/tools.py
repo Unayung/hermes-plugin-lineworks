@@ -349,6 +349,150 @@ def handle_lineworks_drive(args: dict, **_: Any) -> str:
         return tool_error(str(exc))
 
 
+_PAGE_COUNT = 100  # API max per page
+# ponytail: cursor-loop safety cap; raise if a real room/domain exceeds it
+_MAX_PAGES = 200
+
+
+def _paginate_cursor(account: LineWorksAccount, path: str, root_key: str, *, scopes: tuple[str, ...]) -> list[Any]:
+    """GET `path` following `responseMetaData.nextCursor`, concatenating `root_key` across pages.
+
+    Fails CLOSED: any HTTP error (raised by `_api`/`_open`), unexpected response
+    shape, or pagination overflow raises `RuntimeError` — never returns a
+    partial or fabricated empty list. A partial page is a failure too.
+    """
+    items: list[Any] = []
+    cursor: Optional[str] = None
+    for _ in range(_MAX_PAGES):
+        query: dict[str, Any] = {"count": _PAGE_COUNT}
+        if cursor:
+            query["cursor"] = cursor
+        payload = _api(account, "GET", path, query=query, scopes=scopes)
+        if not isinstance(payload, dict) or not isinstance(payload.get(root_key), list):
+            raise RuntimeError(f"LINE WORKS {path} returned unexpected response shape (missing '{root_key}' array)")
+        items.extend(payload[root_key])
+        next_cursor = None
+        meta = payload.get("responseMetaData")
+        if isinstance(meta, dict) and isinstance(meta.get("nextCursor"), str) and meta["nextCursor"]:
+            next_cursor = meta["nextCursor"]
+        if not next_cursor:
+            return items
+        cursor = next_cursor
+    raise RuntimeError(f"LINE WORKS {path} pagination exceeded {_MAX_PAGES} pages")
+
+
+def _display_name_from_user_name(raw: dict[str, Any]) -> Optional[str]:
+    # LINE WORKS user objects have NO displayName field — only
+    # userName.{firstName,lastName}. Derive Japanese-order lastName+firstName,
+    # falling back to "firstName lastName" if the concatenation is empty, or
+    # whichever of the two is present alone.
+    user_name = raw.get("userName")
+    first = user_name.get("firstName") if isinstance(user_name, dict) else None
+    last = user_name.get("lastName") if isinstance(user_name, dict) else None
+    if isinstance(first, str) and isinstance(last, str):
+        return f"{last}{first}".strip() or f"{first} {last}".strip()
+    if isinstance(first, str):
+        return first
+    if isinstance(last, str):
+        return last
+    return None
+
+
+def handle_lineworks_channel(args: dict, **_: Any) -> str:
+    action = str(args.get("action") or "members").strip().lower()
+    account = _account(args.get("account_id"))
+    channel_id = str(args.get("channel_id") or "")
+    if not channel_id:
+        return tool_error("channel_id is required")
+    try:
+        if action == "members":
+            path = f"/bots/{quote(account.bot_id)}/channels/{quote(channel_id)}/members"
+            raw_members = _paginate_cursor(account, path, "members", scopes=("bot.read", "bot"))
+            if any(not isinstance(m, str) for m in raw_members):
+                return tool_error("LINE WORKS channel members returned unexpected shape (non-string member)")
+            members = [m for m in raw_members if m != account.bot_id]
+            return tool_result({"members": members, "count": len(members)})
+        if action == "info":
+            path = f"/bots/{quote(account.bot_id)}/channels/{quote(channel_id)}"
+            payload = _api(account, "GET", path, scopes=("bot.read", "bot"))
+            channel_type = payload.get("channelType") if isinstance(payload, dict) else None
+            return tool_result(
+                {
+                    "channel_id": payload.get("channelId"),
+                    "title": payload.get("title"),
+                    "channel_type": channel_type.get("type") if isinstance(channel_type, dict) else None,
+                    "org_unit_id": payload.get("orgUnitId"),
+                    "group_id": payload.get("groupId"),
+                    "domain_id": payload.get("domainId"),
+                }
+            )
+        return tool_error(f"Unsupported channel action: {action}")
+    except Exception as exc:
+        return tool_error(str(exc))
+
+
+def handle_lineworks_directory(args: dict, **_: Any) -> str:
+    action = str(args.get("action") or "list_users").strip().lower()
+    account = _account(args.get("account_id"))
+    try:
+        if action == "list_users":
+            raw_users = _paginate_cursor(account, "/users", "users", scopes=("user.read", "user"))
+            users = []
+            for entry in raw_users:
+                if not isinstance(entry, dict) or not isinstance(entry.get("userId"), str):
+                    return tool_error("LINE WORKS /users returned unexpected shape (user entry missing userId)")
+                users.append(
+                    {
+                        "user_id": entry["userId"],
+                        "email": entry.get("email") if isinstance(entry.get("email"), str) else None,
+                        "display_name": _display_name_from_user_name(entry),
+                    }
+                )
+            return tool_result({"users": users, "count": len(users)})
+        if action == "list_groups":
+            raw_groups = _paginate_cursor(account, "/groups", "groups", scopes=("group.read", "group"))
+            groups = []
+            for entry in raw_groups:
+                if not isinstance(entry, dict) or not isinstance(entry.get("groupId"), str):
+                    return tool_error("LINE WORKS /groups returned unexpected shape (group entry missing groupId)")
+                groups.append(
+                    {
+                        "group_id": entry["groupId"],
+                        "group_name": entry.get("groupName") if isinstance(entry.get("groupName"), str) else None,
+                    }
+                )
+            return tool_result({"groups": groups, "count": len(groups)})
+        return tool_error(f"Unsupported directory action: {action}")
+    except Exception as exc:
+        return tool_error(str(exc))
+
+
+def handle_lineworks_persistent_menu(args: dict, **_: Any) -> str:
+    action = str(args.get("action") or "get").strip().lower()
+    account = _account(args.get("account_id"))
+    path = f"/bots/{quote(account.bot_id)}/persistentmenu"
+    try:
+        if action == "get":
+            payload = _api(account, "GET", path, scopes=("bot.read", "bot"))
+            content = payload.get("content") if isinstance(payload, dict) else None
+            actions = content.get("actions") if isinstance(content, dict) else None
+            if not isinstance(actions, list):
+                return tool_error("LINE WORKS persistent menu returned unexpected shape (missing content.actions)")
+            return tool_result({"actions": actions})
+        if action == "register":
+            menu_actions = args.get("actions")
+            if not isinstance(menu_actions, list) or not menu_actions:
+                return tool_error("actions (non-empty list, max 4) is required")
+            payload = _api(account, "POST", path, body={"content": {"actions": menu_actions}}, scopes=("bot",))
+            return tool_result(payload if isinstance(payload, dict) else {"success": True})
+        if action == "delete":
+            _api(account, "DELETE", path, scopes=("bot",))
+            return tool_result({"success": True})
+        return tool_error(f"Unsupported persistent menu action: {action}")
+    except Exception as exc:
+        return tool_error(str(exc))
+
+
 LINEWORKS_CALENDAR_SCHEMA = {
     "name": "lineworks_calendar",
     "description": "List or create LINE WORKS calendar events. list requires start/end ISO datetimes and is limited to 31 days.",
@@ -408,8 +552,54 @@ LINEWORKS_DRIVE_SCHEMA = {
     },
 }
 
+LINEWORKS_CHANNEL_SCHEMA = {
+    "name": "lineworks_channel",
+    "description": "List the members of a LINE WORKS bot channel (talk room), or fetch its info (title/type). Fails closed with an explicit tool error on any API failure — never a fabricated empty list.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["members", "info"], "default": "members"},
+            "channel_id": {"type": "string", "description": "LINE WORKS channelId of the talk room the bot participates in."},
+            "account_id": {"type": "string"},
+        },
+        "required": ["channel_id"],
+    },
+}
+
+LINEWORKS_DIRECTORY_SCHEMA = {
+    "name": "lineworks_directory",
+    "description": "List every user or group in the LINE WORKS domain (org directory). Requires user.read (list_users) / group.read (list_groups) — or the broader directory.read — granted in the Developer Console and added to this account's extra_scopes. Fails closed with an explicit tool error — never a fabricated empty directory.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["list_users", "list_groups"], "default": "list_users"},
+            "account_id": {"type": "string"},
+        },
+    },
+}
+
+LINEWORKS_PERSISTENT_MENU_SCHEMA = {
+    "name": "lineworks_persistent_menu",
+    "description": "Get, register (create/replace), or delete the LINE WORKS bot's persistent menu. Register accepts up to 4 actions, each {type: message|uri|copy, label, text?, postback?, uri?, copyText?, i18nLabels?, i18nTexts?}.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["get", "register", "delete"], "default": "get"},
+            "actions": {
+                "type": "array",
+                "description": "Persistent-menu actions for 'register' (max 4).",
+                "items": {"type": "object"},
+            },
+            "account_id": {"type": "string"},
+        },
+    },
+}
+
 LINEWORKS_TOOLS = (
     ("lineworks_calendar", LINEWORKS_CALENDAR_SCHEMA, handle_lineworks_calendar, "📅"),
     ("lineworks_task", LINEWORKS_TASK_SCHEMA, handle_lineworks_task, "✅"),
     ("lineworks_drive", LINEWORKS_DRIVE_SCHEMA, handle_lineworks_drive, "📁"),
+    ("lineworks_channel", LINEWORKS_CHANNEL_SCHEMA, handle_lineworks_channel, "👥"),
+    ("lineworks_directory", LINEWORKS_DIRECTORY_SCHEMA, handle_lineworks_directory, "📇"),
+    ("lineworks_persistent_menu", LINEWORKS_PERSISTENT_MENU_SCHEMA, handle_lineworks_persistent_menu, "🍔"),
 )

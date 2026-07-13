@@ -575,7 +575,20 @@ class LineWorksAdapter(BasePlatformAdapter):
         return handler
 
     async def _handle_payload(self, account: LineWorksAccount, payload: dict[str, Any]) -> None:
-        if payload.get("type") not in {"message", "postback"}:
+        event_type = payload.get("type")
+        if event_type in {"joined", "left", "begin", "end"}:
+            # Verified event shapes (developers.worksmobile.com/jp/docs/bot-callback-joined,
+            # .../bot-callback-begin, .../bot-callback-end): joined/left carry the
+            # affected userIds in a TOP-LEVEL `members` array (not in `source`);
+            # begin/end are 1:1 talk lifecycle events with no `members`. Minimal
+            # handling: log and return — no downstream consumer wired up yet.
+            source = payload.get("source") if isinstance(payload.get("source"), dict) else {}
+            channel_id = source.get("channelId")
+            raw_members = payload.get("members")
+            members = [m for m in raw_members if isinstance(m, str)] if isinstance(raw_members, list) else None
+            logger.info("[lineworks] event type=%s channelId=%s members=%s", event_type, channel_id, members)
+            return
+        if event_type not in {"message", "postback"}:
             return
         source_info = _source_from_event(payload)
         if not source_info:
